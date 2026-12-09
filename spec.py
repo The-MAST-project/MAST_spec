@@ -374,13 +374,23 @@ class Spec(Component):
         return ret
 
     @property
+    def _counted_components(self) -> list[Component]:
+        """The components whose condition decides whether the spectrograph is operational.
+
+        The filter wheels are not installed, so they are left out of both `operational` and
+        `why_not_operational` -- leaving them in one but not the other would report "not
+        operational" with no reason. Put them back here when they are installed.
+        """
+        return [comp for comp in self.components if comp not in self.wheels]
+
+    @property
     def operational(self) -> bool:
-        return all(component.operational for component in self.components)
+        return all(component.operational for component in self._counted_components)
 
     @property
     def why_not_operational(self) -> list[str]:
         ret = []
-        for comp in self.components:
+        for comp in self._counted_components:
             if comp is None:
                 continue
             ret.extend(comp.why_not_operational)
