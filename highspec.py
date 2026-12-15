@@ -602,30 +602,14 @@ class Highspec(Component):
         :return:
         """
         self.start_activity(HighspecActivities.Acquiring)
-        # assignment.spec is a SpectrographModel and its instrument-specific part is
-        # `.settings`, not `.spec`. Both spellings here were stale (MAST_spec#47).
+        # assignment.spec is a SpectrographModel and its instrument-specific part is `.settings`.
         assert isinstance(assignment.spec, SpectrographModel)
         assert isinstance(assignment.spec.settings, HighspecSettings)
-        highspec_assignment: HighspecSettings = assignment.spec.settings  # the highspec-specific part of the Union
-
-        disperser_name = highspec_assignment.disperser
-        if self.disperser_stage and self.disperser_stage.at_preset != disperser_name:
-            self.start_activity(HighspecActivities.Positioning, existing_ok=True)
-            self.disperser_stage.move_to_preset(disperser_name)
-
-        if self.focusing_stage and self.focusing_stage.at_preset != disperser_name:
-            self.start_activity(HighspecActivities.Positioning, existing_ok=True)
-            self.focusing_stage.move_to_preset(disperser_name)
-
-        assert self.focusing_stage is not None
-        assert self.disperser_stage is not None
-        if self.is_active(HighspecActivities.Positioning) or spec.is_moving:
-            while self.focusing_stage.is_moving or self.disperser_stage.is_moving or spec.is_moving:
-                time.sleep(0.5)
-            self.end_activity(HighspecActivities.Positioning)
-
-        assert highspec_assignment.camera is not None
-        # self.camera.apply_settings(highspec_assignment.camera)
+        settings: HighspecSettings = assignment.spec.settings
+        # An ordered, kind-homogeneous list of exposure series -- one per disperser, in
+        # execution order (plans/highspec_exposure_series_design.md). Each carries its own
+        # grating, count and duration; a calibration series also the ThAr lamp + filter.
+        series = settings.series
 
         acquisition_folder: Path = Path(PathMaker().make_spec_acquisitions_folder(spec_name="highspec"))
         acquisition_folder = acquisition_folder / PathMaker.make_seq(str(acquisition_folder))
@@ -658,64 +642,82 @@ class Highspec(Component):
         if assignment.batch is not None:
             write_batch_id_file(acquisition_folder, assignment.batch.ulid)
 
+        # The whole run's exposure count, across every series, so the status record measures
+        # the plan, not just the first grating.
+        total = sum(s.number_of_exposures for s in series)
+        if latest is not None:
+            latest.number_of_exposures = total
+
+        thar_lamp = next((lamp for lamp in spec.lamps if lamp.name == "ThAr"), None)
+        thar_wheel = next((wheel for wheel in spec.wheels if wheel.name == "ThAr"), None)
+
         # From here on the ram-disk folder exists and exposures will be written into it, so
         # every exit path must reach release_folder() -- see the finally. The except is not
         # decoration either: this runs on the "newton-acquisition" thread, where an escaping
         # exception would go to threading's excepthook, i.e. to a stderr nobody reads.
         try:
-            spec_exposure_settings = SpecExposureSettings(
-                exposure_duration=999,
-                image_full_name=str(acquisition_folder / "highspec" / "dummy.fits"),
-            )  # dummy exposure_duration, temporary
-            logger.info(f"taking {highspec_assignment.camera.number_of_exposures} exposures")
-            assert isinstance(highspec_assignment.camera.number_of_exposures, int)
-            if latest is not None:
-                # What the camera is told to take, which is what the series is measured by.
-                latest.number_of_exposures = highspec_assignment.camera.number_of_exposures
             spec.start_activity(SpecActivities.ExposingHighspec, data={"instrument": "highspec"})
-            for seq in range(1, highspec_assignment.camera.number_of_exposures + 1):
+            seq = 0
+            for s in series:
                 if latest is not None and latest.cancelled:
-                    logger.info(f"aborted before exposure-{seq:03}")
                     break
-                # One failed exposure does not end the series: it is recorded, and the next
-                # one is tried. The series fails only if none was saved.
-                try:
-                    spec_exposure_settings.image_full_name = os.path.join(acquisition_folder, f"exposure-{seq:03}.fits")
-                    self.camera.start_acquisition(spec_exposure_settings)
-                    logger.info(f"waiting for end of exposure-{seq:03} ...")
-                    while self.camera.is_active(NewtonActivities.Acquiring):
-                        time.sleep(0.5)
-
-                    # The camera protected the file while writing it; this header update is a
-                    # second write to the same path, so it is protected too -- otherwise the
-                    # move below could catch the file mid-flush.
-                    with (
-                        MoveGuardian().protect(spec_exposure_settings.image_full_name),
-                        fits.open(spec_exposure_settings.image_full_name, mode="update") as hdul,
-                    ):
-                        hdr = hdul[0].header  # type: ignore
-                        hdr["PROGRAM"] = "MAST"
-                        hdr["INSTRUME"] = "Highspec"
-                        hdul.flush()
-
-                    # The exposure is complete: hand it to the mover. Moving per exposure rather
-                    # than per folder keeps the local disk from holding a whole assignment, and
-                    # matches how MAST_unit moves each image once the flow knows it is done
-                    # (src/unit.py, src/solving.py) rather than from the camera's save path.
-                    Filer().move_ram_to_shared(spec_exposure_settings.image_full_name)
-                    if latest is not None:
-                        latest.frame_saved(spec_exposure_settings.image_full_name)
-                except Exception as e:
+                # This series' grating, then its lamp/filter: move the disperser + focusing
+                # stages, then light the ThAr lamp (calibration) or ensure it is off (science).
+                self._move_to_disperser(spec, s.disperser)
+                self._apply_calibration(thar_lamp, thar_wheel, s)
+                for _ in range(s.number_of_exposures):
                     if latest is not None and latest.cancelled:
-                        break  # the abort that ended this exposure ends the series
-                    logger.exception(f"{function_name()}: exposure-{seq:03} failed")
-                    if latest is not None:
-                        latest.fail(f"highspec: exposure-{seq:03}: {e}")
+                        logger.info(f"aborted before exposure-{seq + 1:03}")
+                        break
+                    seq += 1
+                    # One failed exposure does not end the series: it is recorded, and the next
+                    # one is tried. The series fails only if none was saved.
+                    try:
+                        image = os.path.join(acquisition_folder, f"exposure-{seq:03}.fits")
+                        exposure = SpecExposureSettings(exposure_duration=s.exposure_duration, image_full_name=image)
+                        self.camera.start_acquisition(exposure)
+                        logger.info(f"waiting for end of exposure-{seq:03} ({s.disperser}, {s.exposure_duration}s) ...")
+                        while self.camera.is_active(NewtonActivities.Acquiring):
+                            time.sleep(0.5)
+
+                        # The camera protected the file while writing it; this header update is a
+                        # second write to the same path, so it is protected too -- otherwise the
+                        # move below could catch the file mid-flush.
+                        with (
+                            MoveGuardian().protect(image),
+                            fits.open(image, mode="update") as hdul,
+                        ):
+                            hdr = hdul[0].header  # type: ignore
+                            hdr["PROGRAM"] = "MAST"
+                            hdr["INSTRUME"] = "Highspec"
+                            hdr["DISPERSR"] = str(s.disperser)
+                            hdr["EXPKIND"] = str(getattr(s, "kind", "science"))
+                            hdul.flush()
+
+                        # The exposure is complete: hand it to the mover. Moving per exposure rather
+                        # than per folder keeps the local disk from holding a whole assignment, and
+                        # matches how MAST_unit moves each image once the flow knows it is done
+                        # (src/unit.py, src/solving.py) rather than from the camera's save path.
+                        Filer().move_ram_to_shared(image)
+                        if latest is not None:
+                            latest.frame_saved(image)
+                    except Exception as e:
+                        if latest is not None and latest.cancelled:
+                            break  # the abort that ended this exposure ends the series
+                        logger.exception(f"{function_name()}: exposure-{seq:03} failed")
+                        if latest is not None:
+                            latest.fail(f"highspec: exposure-{seq:03}: {e}")
         except Exception as e:
             logger.exception(f"{function_name()}: highspec assignment failed")
             if latest is not None:
                 latest.fail(f"highspec: {e}")
         finally:
+            # Leave the calibration lamp off whatever happened -- a series left it lit otherwise.
+            if thar_lamp is not None:
+                try:
+                    thar_lamp.power_off()
+                except Exception:
+                    logger.exception("highspec: could not power the ThAr lamp off")
             # Ended on every path: a failed run used to leave `Acquiring` raised, so
             # `is_working` -- and anything waiting on it -- never saw the run end.
             self.end_activity(HighspecActivities.Positioning)
@@ -728,6 +730,43 @@ class Highspec(Component):
             # never before -- an exposure that failed to move keeps its folder rather than
             # being deleted with it.
             MoveGuardian().release_folder(str(acquisition_folder), logger=logger)
+
+    def _move_to_disperser(self, spec, disperser: str) -> None:
+        """Move the disperser and focusing stages to `disperser` (if not already there), and
+        wait for the move -- and any spectrograph-level move -- to settle."""
+        moved = False
+        if self.disperser_stage and self.disperser_stage.at_preset != disperser:
+            self.start_activity(HighspecActivities.Positioning, existing_ok=True)
+            self.disperser_stage.move_to_preset(disperser)
+            moved = True
+        if self.focusing_stage and self.focusing_stage.at_preset != disperser:
+            self.start_activity(HighspecActivities.Positioning, existing_ok=True)
+            self.focusing_stage.move_to_preset(disperser)
+            moved = True
+        if moved or spec.is_moving:
+            while (
+                (self.focusing_stage and self.focusing_stage.is_moving)
+                or (self.disperser_stage and self.disperser_stage.is_moving)
+                or spec.is_moving
+            ):
+                time.sleep(0.5)
+            self.end_activity(HighspecActivities.Positioning)
+
+    @staticmethod
+    def _apply_calibration(lamp, wheel, series) -> None:
+        """A calibration series lights the ThAr lamp through its filter; a science series
+        keeps it off. Mirrors CalibrationSettings' lamp/filter rule, per series."""
+        want_lamp = getattr(series, "kind", "science") == "calibration" and getattr(series, "lamp_on", False)
+        if want_lamp:
+            if lamp is not None and not lamp.is_on():
+                lamp.power_on()
+            filt = getattr(series, "filter", None)
+            if wheel is not None and filt and filt != "Empty" and not wheel.at_filter(filt):
+                wheel.move_to_filter(filt)
+                while wheel.is_moving:
+                    time.sleep(0.5)
+        elif lamp is not None and lamp.is_on():
+            lamp.power_off()
 
     def can_execute(self, assignment: SpectrographAssignment) -> tuple[bool, list[str] | None]:
         if self.camera and self.camera.detected:

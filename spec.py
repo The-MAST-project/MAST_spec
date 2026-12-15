@@ -29,7 +29,6 @@ from common.models.assignments import (
     AssignmentNotification,
     SpectrographAssignment,
 )
-from common.models.calibration import CalibrationSettings
 from common.models.latest import LatestSpecExposure, LatestSpecRecords
 from common.models.plans import PlanStage
 from common.models.spectrographs import SpectrographModel
@@ -694,28 +693,17 @@ class Spec(Component):
         assert isinstance(remote_assignment.spec, SpectrographModel)
 
         spec_assignment = remote_assignment.spec
+        assert spec_assignment.instrument is not None
+        assert self.fiber_stage is not None
         executor = self.highspec if spec_assignment.instrument == "highspec" else self.deepspec
 
-        assert spec_assignment.calibration is not None
-        assert self.fiber_stage is not None
-
-        calibration: CalibrationSettings = spec_assignment.calibration
-        thar_lamp = next(lamp for lamp in self.lamps if lamp.name == "ThAr")
-        thar_wheel = next(wheel for wheel in self.wheels if wheel.name == "ThAr")
-
-        if calibration.lamp_on:
-            if not thar_lamp.is_on():
-                thar_lamp.power_on()
-            if calibration.filter and not self.thar_wheel.at_filter(calibration.filter):
-                thar_wheel.move_to_filter(calibration.filter)
-        else:
-            thar_lamp.power_off()
-
-        assert spec_assignment.instrument is not None
-        if self.fiber_stage and self.fiber_stage.at_preset != spec_assignment.instrument:
+        # Move the fibre to the instrument once. The per-series grating, lamp and filter moves
+        # are the executor's now (plans/highspec_exposure_series_design.md): a plan carries an
+        # ordered list of exposure series, each with its own calibration, so the lamp can no
+        # longer be set once here from a single companion `calibration`.
+        if self.fiber_stage.at_preset != spec_assignment.instrument:
             self.fiber_stage.move_to_preset(spec_assignment.instrument)
-
-        while self.fiber_stage.is_moving or thar_wheel.is_moving:
+        while self.fiber_stage.is_moving:
             time.sleep(0.5)
 
         # Returns when the exposure series has ended. Each executor finishes `latest` and
