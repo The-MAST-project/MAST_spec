@@ -25,6 +25,7 @@ from common.models.assignments import (
     AssignmentNotification,
     SpectrographAssignment,
 )
+from common.models.deepspec import DeepspecSettings
 from common.models.greateyes import (
     Gain,
     GreateyesSettingsModel,
@@ -529,6 +530,52 @@ class Deepspec(Component):
                 continue
         return (False, errors) if errors else (True, None)
 
+    @staticmethod
+    def _apply_qth_calibration(spec, qth_lamp, series) -> None:
+        """A calibration series lights the qTh lamp through its filter (once, shared by all
+        bands); a science series keeps it off."""
+        want_lamp = getattr(series, "kind", "science") == "calibration" and getattr(series, "lamp_on", False)
+        if want_lamp:
+            if qth_lamp is not None and not qth_lamp.is_on():
+                qth_lamp.power_on()
+            qth_wheel = next((wheel for wheel in spec.wheels if wheel.name == "qTh"), None)
+            filt = getattr(series, "filter", None)
+            if qth_wheel is not None and filt and filt != "Empty" and not qth_wheel.at_filter(filt):
+                qth_wheel.move_to_filter(filt)
+                while qth_wheel.is_moving:
+                    time.sleep(0.5)
+        elif qth_lamp is not None and qth_lamp.is_on():
+            qth_lamp.power_off()
+
+    def _build_band_settings(self, series) -> dict[str, GreateyesSettingsModel]:
+        """Per detected band: the camera's configured shutter/readout plus the series' count
+        and duration. The deepspec series has no grating -- every band exposes to one spec."""
+        settings: dict[str, GreateyesSettingsModel] = {}
+        for band in list(self.cameras.keys()):
+            cam = self.cameras[band]
+            if not cam or not cam.detected:
+                continue
+            settings[band] = GreateyesSettingsModel(
+                bytes_per_pixel=None,
+                crop=None,
+                shutter=ShutterModel(
+                    automatic=cam.conf.settings.shutter.automatic,
+                    close_time=cam.conf.settings.shutter.close_time,
+                    open_time=cam.conf.settings.shutter.open_time,
+                ),
+                exposure_duration=series.exposure_duration,
+                gain=cam.settings.gain,
+                number_of_exposures=series.number_of_exposures,
+                binning={"x": 1, "y": 1},  # type: ignore
+                temp=None,
+                readout=ReadoutModel(
+                    mode=ReadoutAmplifiersMapping["OSR_AND_OSL"],
+                    speed=ReadoutSpeedMapping["50_kHz"],
+                ),
+                probing=None,
+            )
+        return settings
+
     def execute_assignment(self, remote_assignment: SpectrographAssignment, spec, latest: LatestSpecExposure | None = None):
         """Run the assignment, a thread per band, and return when every band has ended.
         `latest` gathers the bands' frames and errors; it is finished and written into the
@@ -576,6 +623,18 @@ class Deepspec(Component):
 
         # From here on the ram-disk folder exists and the bands write into it, so every exit
         # path must reach release_folder() -- see the finally.
+        # Deepspec is a single exposure series (no grating; all bands expose together). The
+        # series drives count + duration; the per-band camera settings come from config. A
+        # calibration series also lights the qTh lamp through its filter, once for all bands.
+        spec_settings = remote_assignment.spec.settings
+        assert isinstance(spec_settings, DeepspecSettings)
+        series = spec_settings.series[0]
+
+        qth_lamp = next((lamp for lamp in spec.lamps if lamp.name == "qTh"), None)
+        self._apply_qth_calibration(spec, qth_lamp, series)
+        # The band executor reads settings.camera[band]; give it a complete model per band.
+        spec_settings.camera = self._build_band_settings(series)
+
         try:
             self.start_activity(DeepspecActivities.Acquiring)
             spec.start_activity(SpecActivities.ExposingDeepspec, data={"instrument": "deepspec"})
@@ -613,6 +672,12 @@ class Deepspec(Component):
             if latest is not None:
                 latest.fail(f"deepspec: {e}")
         finally:
+            # Leave the calibration lamp off whatever happened.
+            if qth_lamp is not None and qth_lamp.is_on():
+                try:
+                    qth_lamp.power_off()
+                except Exception:
+                    logger.exception("deepspec: could not power the qTh lamp off")
             # Ended on every path: a failed run used to leave both raised.
             self.end_activity(DeepspecActivities.Acquiring)
             spec.end_activity(SpecActivities.ExposingDeepspec)
