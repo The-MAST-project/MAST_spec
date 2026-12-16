@@ -533,8 +533,8 @@ class Deepspec(Component):
     @staticmethod
     def _apply_qth_calibration(spec, qth_lamp, series) -> None:
         """A calibration series lights the qTh lamp through its filter (once, shared by all
-        bands); a science series keeps it off."""
-        want_lamp = getattr(series, "kind", "science") == "calibration" and getattr(series, "lamp_on", False)
+        bands); a plain series keeps it off. `calibration` is the per-series toggle."""
+        want_lamp = getattr(series, "calibration", False)
         if want_lamp:
             if qth_lamp is not None and not qth_lamp.is_on():
                 qth_lamp.power_on()

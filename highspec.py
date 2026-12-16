@@ -691,7 +691,7 @@ class Highspec(Component):
                             hdr["PROGRAM"] = "MAST"
                             hdr["INSTRUME"] = "Highspec"
                             hdr["DISPERSR"] = str(s.disperser)
-                            hdr["EXPKIND"] = str(getattr(s, "kind", "science"))
+                            hdr["EXPKIND"] = "calibration" if getattr(s, "calibration", False) else "science"
                             hdul.flush()
 
                         # The exposure is complete: hand it to the mover. Moving per exposure rather
@@ -754,9 +754,9 @@ class Highspec(Component):
 
     @staticmethod
     def _apply_calibration(lamp, wheel, series) -> None:
-        """A calibration series lights the ThAr lamp through its filter; a science series
-        keeps it off. Mirrors CalibrationSettings' lamp/filter rule, per series."""
-        want_lamp = getattr(series, "kind", "science") == "calibration" and getattr(series, "lamp_on", False)
+        """A calibration series lights the ThAr lamp through its filter; a plain series keeps
+        it off. `calibration` is the per-series toggle (lamp on + filter)."""
+        want_lamp = getattr(series, "calibration", False)
         if want_lamp:
             if lamp is not None and not lamp.is_on():
                 lamp.power_on()
