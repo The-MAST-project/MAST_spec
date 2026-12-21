@@ -411,7 +411,7 @@ class Spec(Component):
     def _acquire(self, acquisition_settings: SpecAcquisitionSettings, latest: LatestSpecExposure | None):
         self.start_activity(SpecActivities.Acquiring)
 
-        self.thar_lamp.power_on_or_off(acquisition_settings.lamp_on)
+        self.thar_lamp.on_or_off(acquisition_settings.lamp_on)
         #
         # NOTE:
         #  The positioning activity is started only once, to preserve timings
@@ -693,13 +693,9 @@ class Spec(Component):
         thar_lamp = next(lamp for lamp in self.lamps if lamp.name == "ThAr")
         thar_wheel = next(wheel for wheel in self.wheels if wheel.name == "ThAr")
 
-        if calibration.lamp_on:
-            if not thar_lamp.is_on():
-                thar_lamp.power_on()
-            if calibration.filter and not self.thar_wheel.at_filter(calibration.filter):
-                thar_wheel.move_to_filter(calibration.filter)
-        else:
-            thar_lamp.power_off()
+        thar_lamp.on_or_off(calibration.lamp_on)
+        if calibration.lamp_on and calibration.filter and not self.thar_wheel.at_filter(calibration.filter):
+            thar_wheel.move_to_filter(calibration.filter)
 
         assert spec_assignment.instrument is not None
         if self.fiber_stage and self.fiber_stage.at_preset != spec_assignment.instrument:

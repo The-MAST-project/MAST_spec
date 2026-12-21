@@ -22,7 +22,7 @@ class CalibrationLamp(Component, SwitchedOutlet):
         SwitchedOutlet.__init__(self, domain=OutletDomain.SpecOutlets, outlet_name=f"{self.name}Lamp")
         # A lamp is lit only for a calibration or an autofocus that asks for it, so it starts dark.
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
         self._was_shut_down = False
 
     def __repr__(self):
@@ -82,14 +82,27 @@ class CalibrationLamp(Component, SwitchedOutlet):
             return [f"{self.name}: {self.power_switch} has no outlet named '{self.outlet_names[0]}'"]
         return []
 
+    def on_or_off(self, onoff: bool):
+        """Light the lamp, or put it out; `CalibrationLampActivities.On` is set for as long as it is lit.
+
+        The one way to switch a lamp: going to the outlet directly would leave the activity -- and so
+        the status the GUI shows -- out of step with the lamp. The activity follows what the outlet
+        reports once asked, not what was asked: a switch that cannot be reached leaves the lamp as it was.
+        """
+        self.power_on_or_off(onoff)
+        if self.is_on():
+            self.start_activity(CalibrationLampActivities.On, existing_ok=True)
+        else:
+            self.end_activity(CalibrationLampActivities.On)
+
     def startup(self):
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
         self._was_shut_down = False
 
     def shutdown(self):
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
         self._was_shut_down = True
 
     @property
@@ -103,7 +116,7 @@ class CalibrationLamp(Component, SwitchedOutlet):
             time.sleep(0.1)
 
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
 
     def abort(self):
         pass

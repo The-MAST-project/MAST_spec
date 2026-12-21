@@ -232,7 +232,7 @@ class Highspec(Component):
             self.fiber_stage.move_to_preset("highspec")
 
         if self.spec is not None:
-            self.spec.thar_lamp.power_on() if autofocus_settings.lamp_on else self.spec.thar_lamp.power_off()
+            self.spec.thar_lamp.on_or_off(autofocus_settings.lamp_on)
         else:
             autofocus_settings.filters = None
 
@@ -426,7 +426,7 @@ class Highspec(Component):
 
             self.end_activity(SpecActivities.ExposingHighspec)
             if autofocus_settings.lamp_on and self.spec is not None:
-                self.spec.thar_lamp.power_off()
+                self.spec.thar_lamp.on_or_off(False)
 
             #
             # Call Yahel's code to make known_as_good_focus_position
