@@ -232,7 +232,7 @@ class Highspec(Component):
             self.fiber_stage.move_to_preset("highspec")
 
         if self.spec is not None:
-            self.spec.thar_lamp.power_on() if autofocus_settings.lamp_on else self.spec.thar_lamp.power_off()
+            self.spec.thar_lamp.on_or_off(autofocus_settings.lamp_on)
         else:
             autofocus_settings.filters = None
 
@@ -426,7 +426,7 @@ class Highspec(Component):
 
             self.end_activity(SpecActivities.ExposingHighspec)
             if autofocus_settings.lamp_on and self.spec is not None:
-                self.spec.thar_lamp.power_off()
+                self.spec.thar_lamp.on_or_off(False)
 
             #
             # Call Yahel's code to make known_as_good_focus_position
@@ -715,7 +715,7 @@ class Highspec(Component):
             # Leave the calibration lamp off whatever happened -- a series left it lit otherwise.
             if thar_lamp is not None:
                 try:
-                    thar_lamp.power_off()
+                    thar_lamp.on_or_off(False)
                 except Exception:
                     logger.exception("highspec: could not power the ThAr lamp off")
             # Ended on every path: a failed run used to leave `Acquiring` raised, so
@@ -758,15 +758,15 @@ class Highspec(Component):
         it off. `calibration` is the per-series toggle (lamp on + filter)."""
         want_lamp = getattr(series, "calibration", False)
         if want_lamp:
-            if lamp is not None and not lamp.is_on():
-                lamp.power_on()
+            if lamp is not None:
+                lamp.on_or_off(True)
             filt = getattr(series, "filter", None)
             if wheel is not None and filt and filt != "Empty" and not wheel.at_filter(filt):
                 wheel.move_to_filter(filt)
                 while wheel.is_moving:
                     time.sleep(0.5)
         elif lamp is not None and lamp.is_on():
-            lamp.power_off()
+            lamp.on_or_off(False)
 
     def can_execute(self, assignment: SpectrographAssignment) -> tuple[bool, list[str] | None]:
         if self.camera and self.camera.detected:

@@ -20,8 +20,9 @@ class CalibrationLamp(Component, SwitchedOutlet):
         Component.__init__(self, CalibrationLampActivities)
 
         SwitchedOutlet.__init__(self, domain=OutletDomain.SpecOutlets, outlet_name=f"{self.name}Lamp")
-        if not self.is_on():
-            self.power_on()
+        # A lamp is lit only for a calibration or an autofocus that asks for it, so it starts dark.
+        if self.is_on():
+            self.on_or_off(False)
         self._was_shut_down = False
 
     def __repr__(self):
@@ -38,7 +39,15 @@ class CalibrationLamp(Component, SwitchedOutlet):
 
     @property
     def detected(self) -> bool:
-        return self.is_on()
+        """The power switch was detected and it has this lamp's outlet (`<name>Lamp`, e.g. `ThArLamp`).
+
+        Whether the lamp is lit is `powered`, not `detected`: a lamp that is off is still there.
+        """
+        return (
+            self.power_switch is not None
+            and self.power_switch.detected
+            and self.outlet_names[0] in self.power_switch.outlet_names
+        )
 
     @property
     def connected(self) -> bool:
@@ -55,33 +64,45 @@ class CalibrationLamp(Component, SwitchedOutlet):
             detected=self.detected,
             operational=self.operational,
             why_not_operational=self.why_not_operational,
+            activities=self.activities,
+            activities_verbal=self.activities_verbal,
         )
 
     @property
     def operational(self) -> bool:
-        if self.power_switch is None:
-            return False
-        return self.power_switch.detected and self.is_on()
+        return self.detected
 
     @property
     def why_not_operational(self) -> list[str]:
-        ret = []
         if self.power_switch is None:
-            ret.append("power switch not detected")
-        elif not self.power_switch.detected:
-            ret.append(f"{self.name}: {self.power_switch} not detected")
-        elif self.is_off():
-            ret.append(f"{self.name}: {self.power_switch}:{self.outlet_names[0]} is OFF")
-        return ret
+            return ["power switch not detected"]
+        if not self.power_switch.detected:
+            return [f"{self.name}: {self.power_switch} not detected"]
+        if self.outlet_names[0] not in self.power_switch.outlet_names:
+            return [f"{self.name}: {self.power_switch} has no outlet named '{self.outlet_names[0]}'"]
+        return []
+
+    def on_or_off(self, onoff: bool):
+        """Light the lamp, or put it out; `CalibrationLampActivities.On` is set for as long as it is lit.
+
+        The one way to switch a lamp: going to the outlet directly would leave the activity -- and so
+        the status the GUI shows -- out of step with the lamp. The activity follows what the outlet
+        reports once asked, not what was asked: a switch that cannot be reached leaves the lamp as it was.
+        """
+        self.power_on_or_off(onoff)
+        if self.is_on():
+            self.start_activity(CalibrationLampActivities.On, existing_ok=True)
+        else:
+            self.end_activity(CalibrationLampActivities.On)
 
     def startup(self):
-        if not self.is_on():
-            self.power_on()
+        if self.is_on():
+            self.on_or_off(False)
         self._was_shut_down = False
 
     def shutdown(self):
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
         self._was_shut_down = True
 
     @property
@@ -95,7 +116,7 @@ class CalibrationLamp(Component, SwitchedOutlet):
             time.sleep(0.1)
 
         if self.is_on():
-            self.power_off()
+            self.on_or_off(False)
 
     def abort(self):
         pass

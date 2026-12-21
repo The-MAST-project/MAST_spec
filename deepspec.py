@@ -536,8 +536,8 @@ class Deepspec(Component):
         bands); a plain series keeps it off. `calibration` is the per-series toggle."""
         want_lamp = getattr(series, "calibration", False)
         if want_lamp:
-            if qth_lamp is not None and not qth_lamp.is_on():
-                qth_lamp.power_on()
+            if qth_lamp is not None:
+                qth_lamp.on_or_off(True)
             qth_wheel = next((wheel for wheel in spec.wheels if wheel.name == "qTh"), None)
             filt = getattr(series, "filter", None)
             if qth_wheel is not None and filt and filt != "Empty" and not qth_wheel.at_filter(filt):
@@ -545,7 +545,7 @@ class Deepspec(Component):
                 while qth_wheel.is_moving:
                     time.sleep(0.5)
         elif qth_lamp is not None and qth_lamp.is_on():
-            qth_lamp.power_off()
+            qth_lamp.on_or_off(False)
 
     def _build_band_settings(self, series) -> dict[str, GreateyesSettingsModel]:
         """Per detected band: the camera's configured shutter/readout plus the series' count
@@ -675,7 +675,7 @@ class Deepspec(Component):
             # Leave the calibration lamp off whatever happened.
             if qth_lamp is not None and qth_lamp.is_on():
                 try:
-                    qth_lamp.power_off()
+                    qth_lamp.on_or_off(False)
                 except Exception:
                     logger.exception("deepspec: could not power the qTh lamp off")
             # Ended on every path: a failed run used to leave both raised.

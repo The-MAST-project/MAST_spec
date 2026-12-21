@@ -420,7 +420,7 @@ class Spec(Component):
     def _acquire(self, acquisition_settings: SpecAcquisitionSettings, latest: LatestSpecExposure | None):
         self.start_activity(SpecActivities.Acquiring)
 
-        self.thar_lamp.power_on_or_off(acquisition_settings.lamp_on)
+        self.thar_lamp.on_or_off(acquisition_settings.lamp_on)
         #
         # NOTE:
         #  The positioning activity is started only once, to preserve timings
