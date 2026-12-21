@@ -205,7 +205,7 @@ def test_a_new_lamp_starts_dark(monkeypatch, lit, expected):
 def test_nothing_outside_the_lamp_switches_it_directly():
     """Clients use `on_or_off`; the outlet's own `power_on` / `power_off` would leave the activity behind."""
     here = Path(__file__).resolve().parents[1]
-    for name in ("spec.py", "highspec.py"):
+    for name in ("spec.py", "highspec.py", "deepspec.py"):
         for number, line in enumerate((here / name).read_text().splitlines(), start=1):
             if "lamp" in line.lower() and any(call in line for call in (".power_on", ".power_off", ".power_on_or_off")):
                 pytest.fail(f"{name}:{number} switches a lamp directly: {line.strip()}")
