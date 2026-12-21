@@ -20,8 +20,9 @@ class CalibrationLamp(Component, SwitchedOutlet):
         Component.__init__(self, CalibrationLampActivities)
 
         SwitchedOutlet.__init__(self, domain=OutletDomain.SpecOutlets, outlet_name=f"{self.name}Lamp")
-        if not self.is_on():
-            self.power_on()
+        # A lamp is lit only for a calibration or an autofocus that asks for it, so it starts dark.
+        if self.is_on():
+            self.power_off()
         self._was_shut_down = False
 
     def __repr__(self):
@@ -38,7 +39,15 @@ class CalibrationLamp(Component, SwitchedOutlet):
 
     @property
     def detected(self) -> bool:
-        return self.is_on()
+        """The power switch was detected and it has this lamp's outlet (`<name>Lamp`, e.g. `ThArLamp`).
+
+        Whether the lamp is lit is `powered`, not `detected`: a lamp that is off is still there.
+        """
+        return (
+            self.power_switch is not None
+            and self.power_switch.detected
+            and self.outlet_names[0] in self.power_switch.outlet_names
+        )
 
     @property
     def connected(self) -> bool:
@@ -55,28 +64,27 @@ class CalibrationLamp(Component, SwitchedOutlet):
             detected=self.detected,
             operational=self.operational,
             why_not_operational=self.why_not_operational,
+            activities=self.activities,
+            activities_verbal=self.activities_verbal,
         )
 
     @property
     def operational(self) -> bool:
-        if self.power_switch is None:
-            return False
-        return self.power_switch.detected and self.is_on()
+        return self.detected
 
     @property
     def why_not_operational(self) -> list[str]:
-        ret = []
         if self.power_switch is None:
-            ret.append("power switch not detected")
-        elif not self.power_switch.detected:
-            ret.append(f"{self.name}: {self.power_switch} not detected")
-        elif self.is_off():
-            ret.append(f"{self.name}: {self.power_switch}:{self.outlet_names[0]} is OFF")
-        return ret
+            return ["power switch not detected"]
+        if not self.power_switch.detected:
+            return [f"{self.name}: {self.power_switch} not detected"]
+        if self.outlet_names[0] not in self.power_switch.outlet_names:
+            return [f"{self.name}: {self.power_switch} has no outlet named '{self.outlet_names[0]}'"]
+        return []
 
     def startup(self):
-        if not self.is_on():
-            self.power_on()
+        if self.is_on():
+            self.power_off()
         self._was_shut_down = False
 
     def shutdown(self):
