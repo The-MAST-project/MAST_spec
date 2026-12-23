@@ -25,6 +25,10 @@ regulating after the process is gone (#114). Stop the service with **Ctrl-C**: e
 `shutdown()` switches its cooler off and leaves the camera powered, and the sensor then warms up
 on its own, unwatched. A cooler that could not be switched off is logged as an error.
 
+- VS Code's **Stop** button does the same for the "MAST spec" launch configuration, through its
+  `"onTerminate": "KeyboardInterrupt"` (debugpy honors it, though VS Code marks it as not
+  allowed). Without it, Stop kills the process. Click once and wait, up to about 40 s: a second
+  click kills the process partway. If paused at a breakpoint, Continue first.
 - Closing the window or `taskkill` may skip this and leave the coolers regulating. That case
   belongs to a supervisor (MAST_provisioning#82).
 - `Spec.powerdown()` cuts the chiller last, and not at all unless the cameras are confirmed off.
