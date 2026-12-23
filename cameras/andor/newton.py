@@ -47,6 +47,9 @@ from common.utils import function_name
 logger = get_logger(__name__)
 label = "EMCCD"
 
+#: How long close() waits for a frame being saved. Saving takes seconds; a bound, not a measurement.
+READOUT_TIMEOUT_SECONDS = 30
+
 
 class AcquisitionMode(Enum):
     SINGLE_SCAN = 1
@@ -387,6 +390,7 @@ class NewtonEMCCD(Component, SwitchedOutlet):
                 name="event-handler-thread",
                 target=self.driver_event_handler,
                 args=(driver_event_handle,),
+                daemon=True,  # it waits for events forever, which would hold the interpreter at exit
             )
             self.driver_event_handler_thread.start()
         else:
@@ -616,17 +620,8 @@ class NewtonEMCCD(Component, SwitchedOutlet):
                                 if self.is_active(NewtonActivities.StartingUp):
                                     self.end_activity(NewtonActivities.StartingUp)
 
-                            power_off = False
                             if self.is_active(NewtonActivities.WarmingUp):
                                 self.end_activity(NewtonActivities.WarmingUp)
-                                if self.is_active(NewtonActivities.ShuttingDown):
-                                    self.end_activity(NewtonActivities.ShuttingDown)
-                                    ret = self.sdk.CoolerOFF()
-                                    if ret != atmcd_errors.Error_Codes.DRV_SUCCESS:
-                                        self.error(f"could not turn cooler OFF (code={error_code(ret)})")
-                                    power_off = True
-                            if power_off:
-                                self.power_off()
                         # NOT_STABILIZED / OFF: still on the way, nothing to end yet.
 
                     elif status_code == atmcd_errors.Error_Codes.DRV_ERROR_ACK:
@@ -1345,8 +1340,35 @@ class NewtonEMCCD(Component, SwitchedOutlet):
             self.error("camera not detected")
             return
         self.start_activity(NewtonActivities.ShuttingDown)
-        self.start_warmup()
+        if self.is_active(NewtonActivities.Exposing):
+            self.abort()  # the SDK refuses CoolerOFF during an acquisition
+        for activity in (
+            NewtonActivities.CoolingDown,
+            NewtonActivities.WarmingUp,
+            NewtonActivities.AdjustingTemperature,
+            NewtonActivities.StartingUp,
+        ):
+            self.end_activity(activity)
+        self.turn_cooler(False)
         self._was_shut_down = True
+        self.end_activity(NewtonActivities.ShuttingDown)
+
+    def close(self):
+        """Close the SDK: the last call before the process exits, and there is no way back.
+
+        ShutDown() is what makes the camera apply the configured cooler mode. Not part of
+        shutdown(), which a startup() may follow.
+        """
+        if not self.detected:
+            return
+        # The readout saves through the SDK.
+        self.await_activity_clear(NewtonActivities.ReadingOut, timeout=READOUT_TIMEOUT_SECONDS)
+        self._terminated = True
+        self._detected = False
+        self.sdk.SetDriverEvent(0)
+        ret = self.sdk.ShutDown()
+        if ret != atmcd_errors.Error_Codes.DRV_SUCCESS:
+            self.error(f"could not ShutDown() the SDK (code={error_code(ret)})")
 
     @property
     def is_shutting_down(self) -> bool:
@@ -1457,10 +1479,7 @@ class NewtonEMCCD(Component, SwitchedOutlet):
         return reading is not None and reading.state == CameraTemperatureState.STABILIZED
 
     def __del__(self):
-        self._terminated = True
-        if self.detected:
-            self.sdk.SetDriverEvent(0)
-            self.sdk.ShutDown()
+        self.close()
 
     def status(self) -> NewtonStatus:
         reading = self._temperature_for_status() if self.connected else None

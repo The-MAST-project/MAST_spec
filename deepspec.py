@@ -119,6 +119,11 @@ class Deepspec(Component):
         return [cam for cam in self.cameras.values() if cam is not None and cam.enabled and cam.detected]  # type: ignore
 
     @property
+    def enabled_cameras(self) -> list[GreatEyes]:
+        """Detected or not: a camera that lost its session may still be cooling."""
+        return [cam for cam in self.cameras.values() if cam is not None and cam.enabled]
+
+    @property
     def was_shut_down(self) -> bool:
         return all(cam.was_shut_down for cam in self.active_cameras)  # type: ignore
 
@@ -143,9 +148,8 @@ class Deepspec(Component):
                 cam.startup()  # type: ignore # threads?
 
     def shutdown(self):
-        for cam in self.active_cameras:
-            if cam:
-                cam.shutdown()  # type: ignore # threads?
+        for cam in self.enabled_cameras:
+            cam.shutdown()
 
         # Shutdown executor gracefully
         self.executor.shutdown(wait=False)
@@ -164,8 +168,8 @@ class Deepspec(Component):
             logger.info("waiting for cameras to finish shutting down before powering off...")
             time.sleep(0.5)
 
-        for cam in self.active_cameras:
-            cam.powerdown()  # type: ignore # threads?
+        for cam in self.enabled_cameras:
+            cam.powerdown()
 
         # Ensure executor is fully shutdown
         self.executor.shutdown(wait=True)
