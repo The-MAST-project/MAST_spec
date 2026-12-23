@@ -164,6 +164,10 @@ class Highspec(Component):
     def powerdown(self):
         self.camera.powerdown()
 
+    def close(self):
+        """Release the camera's SDK: the last call before the process exits."""
+        self.camera.close()
+
     def status(self) -> HighspecStatus:
         return HighspecStatus(
             detected=True,

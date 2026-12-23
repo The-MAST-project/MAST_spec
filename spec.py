@@ -240,7 +240,10 @@ class Spec(Component):
                     f"startup still running after {self.startup_join_timeout_seconds}s, shutting down anyway"
                 )
 
-        self.traverse_components_and_call("shutdown")
+        # Or an exposure loop would take its aborted exposure for a failed one and start the next.
+        self.cancel_series()
+        # isolate_failures: one component that cannot shut down must not leave a cooler running.
+        self.traverse_components_and_call("shutdown", isolate_failures=True)
         self._was_shut_down = True
 
     @property
@@ -261,8 +264,15 @@ class Spec(Component):
             logger.info("components finished shutting down, proceeding with powerdown")
 
         for comp in self.components:
-            if hasattr(comp, "powerdown"):
+            if comp is not self.chiller:
                 comp.powerdown()
+
+        # Last, and only once the cameras are off: a cooler running without its chiller overheats.
+        cameras = [*self.deepspec.enabled_cameras, self.highspec.camera]
+        if all(cam.is_off() and cam.power_switch is not None and cam.power_switch.detected for cam in cameras):
+            self.chiller.powerdown()
+        else:
+            logger.error("leaving the chiller on: a camera is not confirmed powered off")
 
     def abort(self):
         # First: an exposure loop that sees its exposure aborted must find the series
@@ -310,8 +320,8 @@ class Spec(Component):
         With isolate_failures, a component that raises is logged and the traverse
         carries on to the next one. Startup uses it: the point of coming up degraded
         is that a chiller which cannot be reached does not also cost you the cameras
-        and the wheels. Shutdown and abort keep the default, where an exception
-        propagates to the caller.
+        and the wheels. Shutdown uses it so that every cooler gets switched off. Abort
+        keeps the default, where an exception propagates to the caller.
         """
         op = function_name()
 

@@ -695,19 +695,6 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
         # again on its own -- that decision belongs to whoever investigates the over-temperature.
         self.cooling_wanted = False
 
-    def warm_up(self):
-        if not self.detected:
-            return
-        assert self.ge_device is not None
-
-        target_temp = self.max_temp if self.max_temp is not None else 20
-        if self._apply_setting(ge.TemperatureControl_SetTemperature, target_temp):
-            self.start_activity(
-                GreatEyesActivities.WarmingUp,
-                label=self._name,
-                details=[f"to {target_temp}C"],
-            )
-
     def startup(self):
         if not self.detected:
             return
@@ -719,19 +706,40 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
         self._was_shut_down = False
 
     def shutdown(self):
+        """Switch the cooler off. The set point is held by the camera, so a cooler left on goes on
+        regulating after this process is gone, with nothing watching it (MAST_spec#114)."""
+        was_cooled = self.cooling_wanted
+        # First, so that neither a reconnect nor a timer tick still running cools it again.
+        self.cooling_wanted = False
+        self.shutdown_event.set()
+        self._was_shut_down = True
+        for activity in (
+            GreatEyesActivities.CoolingDown,
+            GreatEyesActivities.AdjustingTemperature,
+            GreatEyesActivities.StartingUp,
+        ):
+            self.end_activity(activity, label=self._name)
+
         if not self.detected:
+            if was_cooled:
+                self.error("shut down while not connected: its cooler could not be switched off and may be running")
             return
+
         self.start_activity(GreatEyesActivities.ShuttingDown, label=self._name)
         if self.is_active(GreatEyesActivities.Exposing):
             self.abort()
-        if OperatingMode().production_mode:
-            self.warm_up()
+        self._switch_cooler_off()
+        self.end_activity(GreatEyesActivities.ShuttingDown, label=self._name)
+
+    def _switch_cooler_off(self):
+        # An abort returns before the DLL is idle, and a busy DLL answers no temperature call.
+        deadline = time.monotonic() + STOP_MEASUREMENT_TIMEOUT_SECONDS
+        while ge.DllIsBusy(addr=self.ge_device) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if ge.TemperatureControl_SwitchOff(addr=self.ge_device):
+            self.info("cooler switched off")
         else:
-            self.info("MAST_DEBUG is set, not warming up on shutdown")
-        self.shutdown_event.set()
-        self._was_shut_down = True
-        # Deliberately shut down, so a later reconnect must not quietly start cooling again.
-        self.cooling_wanted = False
+            self.append_error(f"could not switch the cooler off, it may be running ({sdk_status()})")
 
     @property
     def is_shutting_down(self) -> bool:
@@ -1595,7 +1603,7 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
                 self.end_activity(GreatEyesActivities.AdjustingTemperature, label=self._name)
                 self.sensor_temperature_target = None
 
-        if self.is_active(GreatEyesActivities.CoolingDown) or self.is_active(GreatEyesActivities.WarmingUp):
+        if self.is_active(GreatEyesActivities.CoolingDown):
             sensor_temp = self.get_sensor_temperature()
 
             # Read straight after the temperature call, which is a wrapper that does refresh
@@ -1611,7 +1619,7 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
             # false positive is backing one camera off to room temperature and saying so in
             # the log, which is recoverable and loud; the cost of missing a real one is a hot
             # TEC. Worth it in that direction only.
-            if ge.Status == COOLING_TURNED_OFF_STATUS and self.is_active(GreatEyesActivities.CoolingDown):
+            if ge.Status == COOLING_TURNED_OFF_STATUS:
                 self.retreat_to_room_temperature("camera reported status 11, cooling turned off")
                 return
 
@@ -1619,18 +1627,13 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
                 if not dll_busy:
                     self.append_error("failed reading sensor temperature")
             else:
-                switch_temp_control_off = False
-                should_power_off = False
-                if (
-                    self.is_active(GreatEyesActivities.CoolingDown)
-                    and abs(sensor_temp - self.settings.temp.target_cool) <= 1
-                ):
+                if abs(sensor_temp - self.settings.temp.target_cool) <= 1:
                     self.end_activity(GreatEyesActivities.CoolingDown, label=self._name)
                     if self.is_active(GreatEyesActivities.StartingUp):
                         self.end_activity(GreatEyesActivities.StartingUp, label=self._name)
 
                     # Reaching the set point ends the COOLING DOWN activity, not the cooling.
-                    # This used to set switch_temp_control_off here, and the SDK documents
+                    # This used to switch the temperature control off here, and the SDK documents
                     # TemperatureControl_SwitchOff as "switch sensor cooling off completely" --
                     # so the sensor started drifting back up the moment it arrived, and nothing
                     # re-cools it: cool_down() is called only from startup().
@@ -1647,26 +1650,7 @@ class GreatEyes(SwitchedOutlet, NetworkedDevice, Component):
                     # 55C and to contact greateyes. That check lives above and only logs; using
                     # the same call on the success path inverted the vendor's model.
                     #
-                    # WarmingUp still switches off below, which is correct -- that path runs
-                    # during shutdown, which is what SwitchOff is for.
-
-                if self.is_active(GreatEyesActivities.WarmingUp) and abs(sensor_temp - self.settings.temp.target_warm) <= 1:
-                    self.end_activity(GreatEyesActivities.WarmingUp, label=self._name)
-                    if self.is_active(GreatEyesActivities.ShuttingDown):
-                        self.end_activity(GreatEyesActivities.ShuttingDown, label=self._name)
-                        should_power_off = True
-                    switch_temp_control_off = True
-
-                if switch_temp_control_off:
-                    ret = ge.TemperatureControl_SwitchOff(addr=self.ge_device)
-                    if ret:
-                        self.info(f"OK: ge.TemperatureControl_SwitchOff(addr={self.ge_device})")
-                    else:
-                        self.error(f"could not ge.TemperatureControl_SwitchOff(addr={self.ge_device}) (ret={ret})")
-
-                if should_power_off:
-                    self.power_off()
-                    self.timer.finished.set()
+                    # shutdown() is what switches the cooling off.
 
     def get_sensor_temperature(self) -> float | None:
         if not self.detected:

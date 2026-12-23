@@ -18,6 +18,17 @@ Routes are registered through `common.endpoints.add_api_route`, which refuses a 
 - **A new area needs an entry in `OPERATOR_AREAS` in `app.py`.** The Swagger group an operator route files under is derived from the path it is mounted at (`common.endpoints.area_of`), but the group's description and its position on the page are not — an area with no entry renders last and undescribed. `MAST_unit` catches that with a test; this repo has no test job to hang one on, because importing it commands hardware (#77), so the list is kept in step by hand.
 - **Give the route a verb.** A route registered at a component's bare base path (as `/fw` is) files under the *service's* area rather than the component's, since positionally it cannot be told from a layer-1 verb.
 
+## Stopping the service
+
+A cooler's set point is held by the camera, so a cooler that is not switched off keeps
+regulating after the process is gone (#114). Stop the service with **Ctrl-C**: every camera's
+`shutdown()` switches its cooler off and leaves the camera powered, and the sensor then warms up
+on its own, unwatched. A cooler that could not be switched off is logged as an error.
+
+- Closing the window or `taskkill` may skip this and leave the coolers regulating. That case
+  belongs to a supervisor (MAST_provisioning#82).
+- `Spec.powerdown()` cuts the chiller last, and not at all unless the cameras are confirmed off.
+
 ## Read the configuration live
 
 The configuration reaches the running service through MAST_common's change stream, so an

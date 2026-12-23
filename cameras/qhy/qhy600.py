@@ -714,6 +714,9 @@ class QHY600(Component, SwitchedOutlet):
     def shutdown(self):
         pass  # camera does not have a shutdown procedure, so do nothing
 
+    def close(self):
+        pass  # nothing to do before the process exits
+
     @property
     def is_shutting_down(self) -> bool:
         return False  # does not have a shutdown procedure, so never report as shutting down

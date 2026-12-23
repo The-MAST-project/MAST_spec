@@ -69,6 +69,9 @@ async def lifespan(fast_app: FastAPI):
     # leaving them to be abandoned at interpreter teardown.
     Filer(logger).flush()
 
+    # Not in spec.shutdown(), which is also an endpoint that a startup may follow.
+    spec.highspec.close()
+
 
 #: The operator areas in display order, each with its Swagger group description (#102).
 #: An area is the path segment `common.endpoints.area_of` derives from where a route is mounted,
