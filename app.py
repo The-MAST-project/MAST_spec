@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from calibration.lamp import CalibrationLamps
 from common.config import Config
 from common.endpoints import TIER_GROUPS, Tier, operation_area_tag
 from common.filer import Filer
@@ -119,6 +120,10 @@ OPERATOR_AREAS: tuple[tuple[str, str], ...] = (
         ),
     ),
     (
+        "lamps",
+        "The ThAr and qTh calibration lamps: status, and switching one on or off.",
+    ),
+    (
         "simulate",
         (
             "Simulation of the light path and of the fiber, disperser and focus stages, for driving "
@@ -163,6 +168,7 @@ app.include_router(spec.api_router)
 app.include_router(Highspec(spec).api_router)
 app.include_router(StageController(spec).api_router)
 app.include_router(FilterWheels(spec).api_router)
+app.include_router(CalibrationLamps(spec).api_router)
 app.include_router(Chiller().api_router)
 app.include_router(Deepspec(spec).api_router)
 
